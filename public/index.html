@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Vault</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-gray-900 text-white p-10">
+    <div class="max-w-4xl mx-auto grid grid-cols-2 gap-10">
+        <div class="space-y-6">
+            <div class="bg-gray-800 p-6 rounded">
+                <h2 class="text-xl mb-4 text-blue-400">Identity</h2>
+                <input id="username" type="text" placeholder="Username" class="w-full bg-gray-700 p-2 rounded mb-2">
+                <input id="password" type="password" placeholder="Password" class="w-full bg-gray-700 p-2 rounded mb-4">
+                <div class="flex gap-2">
+                    <button onclick="register()" class="flex-1 bg-blue-600 p-2 rounded">Register</button>
+                    <button onclick="login()" class="flex-1 bg-green-600 p-2 rounded">Login</button>
+                </div>
+            </div>
+
+            <div class="bg-gray-800 p-6 rounded">
+                <h2 class="text-xl mb-4 text-purple-400">New Secret</h2>
+                <input id="title" type="text" placeholder="Title" class="w-full bg-gray-700 p-2 rounded mb-2">
+                <textarea id="content" placeholder="Content"
+                    class="w-full bg-gray-700 p-2 rounded mb-4 h-32"></textarea>
+                <button onclick="sendSecret()" class="w-full bg-purple-600 p-2 rounded">Sign, Encrypt & Send</button>
+            </div>
+        </div>
+
+        <div class="bg-gray-800 p-6 rounded">
+            <div class="flex justify-between mb-4">
+                <h2 class="text-xl text-yellow-400">Vault</h2>
+                <button onclick="loadSecrets()" class="bg-gray-700 px-3 rounded">Refresh</button>
+            </div>
+            <div id="list" class="space-y-4"></div>
+        </div>
+    </div>
+
+    <script>
+        let token = null;
+        let serverPublicKey = null;
+        let clientKeyPair = null;
+
+        async function init() {
+            clientKeyPair = await window.crypto.subtle.generateKey(
+                {
+                    name: "RSASSA-PKCS1-v1_5",
+                    modulusLength: 2048,
+                    publicExponent: new Uint8Array([1, 0, 1]),
+                    hash: "SHA-256"
+                },
+                true,
+                ["sign", "verify"]
+            );
+
+            const res = await fetch('/api/public-key');
+            const data = await res.json();
+            serverPublicKey = await importPublicKey(data.publicKey);
+        }
+
+        async function importPublicKey(pem) {
+            const binaryDerString = window.atob(pem.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''));
+            const binaryDer = new Uint8Array(binaryDerString.length);
+            for (let i = 0; i < binaryDerString.length; i++) {
+                binaryDer[i] = binaryDerString.charCodeAt(i);
+            }
+            return window.crypto.subtle.importKey(
+                "spki",
+                binaryDer.buffer,
+                {
+                    name: "RSA-OAEP",
+                    hash: "SHA-256"
+                },
+                true,
+                ["encrypt"]
+            );
+        }
+
+        async function exportPublicKey(key) {
+            const exported = await window.crypto.subtle.exportKey("spki", key);
+            const exportedAsString = String.fromCharCode.apply(null, new Uint8Array(exported));
+            const exportedAsBase64 = window.btoa(exportedAsString);
+            return `-----BEGIN PUBLIC KEY-----\n${exportedAsBase64}\n-----END PUBLIC KEY-----`;
+        }
+
+        async function register() {
+            try {
+                const username = document.getElementById('username').value;
+                const password = document.getElementById('password').value;
+                if (!username || !password) return alert('Please enter username and password');
+
+                const pubKey = await exportPublicKey(clientKeyPair.publicKey);
+
+                const res = await fetch('/api/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password, userPublicKey: pubKey })
+                });
+
+                if (res.ok) {
+                    alert('Registered successfully! Now you can login.');
+                } else {
+                    const data = await res.json();
+                    alert('Registration failed: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) {
+                console.error(e);
+                alert('Error during registration: ' + e.message);
+            }
+        }
+
+        async function login() {
+            try {
+                const username = document.getElementById('username').value;
+                const password = document.getElementById('password').value;
+                if (!username || !password) return alert('Please enter username and password');
+
+                const res = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username, password })
+                });
+
+                if (res.ok) {
+                    const data = await res.json();
+                    token = data.token;
+                    alert('Login successful!');
+                    loadSecrets();
+                } else {
+                    alert('Login failed. Check your credentials.');
+                }
+            } catch (e) {
+                console.error(e);
+                alert('Error during login: ' + e.message);
+            }
+        }
+
+        async function sendSecret() {
+            try {
+                if (!token) return alert('Please login first');
+                const title = document.getElementById('title').value;
+                const content = document.getElementById('content').value;
+                if (!title || !content) return alert('Please enter title and content');
+
+                const signature = await window.crypto.subtle.sign(
+                    "RSASSA-PKCS1-v1_5",
+                    clientKeyPair.privateKey,
+                    new TextEncoder().encode(title + content)
+                );
+
+                const payload = JSON.stringify({ title, content });
+                const aesKey = await window.crypto.subtle.generateKey(
+                    { name: "AES-GCM", length: 256 },
+                    true,
+                    ["encrypt", "decrypt"]
+                );
+
+                const iv = window.crypto.getRandomValues(new Uint8Array(12));
+                const encryptedContent = await window.crypto.subtle.encrypt(
+                    { name: "AES-GCM", iv: iv },
+                    aesKey,
+                    new TextEncoder().encode(payload)
+                );
+
+                const rawAesKey = await window.crypto.subtle.exportKey("raw", aesKey);
+                const encryptedAesKey = await window.crypto.subtle.encrypt(
+                    { name: "RSA-OAEP" },
+                    serverPublicKey,
+                    rawAesKey
+                );
+
+                const res = await fetch('/api/secrets', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${token}`
+                    },
+                    body: JSON.stringify({
+                        encryptedKey: arrayBufferToBase64(encryptedAesKey),
+                        ciphertext: arrayBufferToBase64(encryptedContent),
+                        iv: arrayBufferToBase64(iv),
+                        signature: arrayBufferToBase64(signature)
+                    })
+                });
+
+                if (res.ok) {
+                    alert('Secret sent successfully!');
+                    document.getElementById('title').value = '';
+                    document.getElementById('content').value = '';
+                    loadSecrets();
+                } else {
+                    alert('Failed to send secret');
+                }
+            } catch (e) {
+                console.error(e);
+                alert('Error sending secret: ' + e.message);
+            }
+        }
+
+        async function loadSecrets() {
+            if (!token) return;
+            try {
+                const res = await fetch('/api/secrets', {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                const secrets = await res.json();
+                const list = document.getElementById('list');
+                list.innerHTML = secrets.map(s => `
+                    <div class="bg-black/30 p-4 rounded border border-gray-700">
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <h3 class="text-green-400 font-bold">Decrypted</h3>
+                                <p class="font-bold">${s.title}</p>
+                                <p class="text-sm text-gray-300">${s.content}</p>
+                            </div>
+                            <div class="overflow-hidden">
+                                <h3 class="text-red-400 font-bold">Encrypted (DB)</h3>
+                                <p class="text-xs text-gray-500 truncate">${s.raw_title}</p>
+                                <p class="text-xs text-gray-500 truncate">${s.raw_content}</p>
+                            </div>
+                        </div>
+                    </div>
+                `).join('');
+            } catch (e) {
+                console.error(e);
+                alert('Error loading secrets: ' + e.message);
+            }
+        }
+
+        function arrayBufferToBase64(buffer) {
+            let binary = '';
+            const bytes = new Uint8Array(buffer);
+            for (let i = 0; i < bytes.byteLength; i++) {
+                binary += String.fromCharCode(bytes[i]);
+            }
+            return window.btoa(binary);
+        }
+
+        init().catch(e => {
+            console.error(e);
+            alert('Failed to initialize application: ' + e.message);
+        });
+    </script>
+</body>
+
+</html>
