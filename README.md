@@ -4,9 +4,10 @@
 Aplicación segura para el almacenamiento de secretos industriales, implementando 4 pilares de seguridad criptográfica.
 
 ## Integrantes del Equipo 6
-- [Tu Nombre]
-- [Nombre Integrante 2]
-- [Nombre Integrante 3]
+- Diego Tristan Limón Hernandez
+- Damian Anwar Mata Nevarez
+- Luis Felipe Monte Velazquez
+- Angel Gabriel Paredes Aviles
 
 ## Arquitectura y Stack Tecnológico
 - **Frontend**: HTML5, TailwindCSS, Vanilla JS (Web Crypto API).
